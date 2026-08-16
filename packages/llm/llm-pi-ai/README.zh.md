@@ -118,6 +118,14 @@ profile 的 `models` 列表是*替换*该路由已安装 catalog，而不是扩�
 
 适配器强制 pi-ai SDK `maxRetries` 为零，因此一次 `stream()` 调用只会发起一次提供方请求。已移除 profile 字段 `maxRetries` 和 `maxRetryDelayMs` 会使加载失败，而不是静默倍增或隐藏单独组合的 agent（智能体）级重试预算。空闲超时会 abort SDK 的稳定请求信号，并以 `TIMEOUT` 呈现；较早的调用方 abort 仍为 `ABORTED`。
 
+## OAuth 登录
+
+仅以 OAuth 作为原生认证方式的 catalog 提供方——已安装 catalog 中只有 `openai-codex`——会以 `oauth` 姿态出现在可配置提供方目录中，配置界面据此渲染「登录」动作而不是 API key 输入框。harness 通过 pi-ai 的已存储凭据机制为这类路由完成认证：适配器把实现 harness 凭据引用 seam 的 `CredentialStore` 交给 pi-ai，因此已存储的 OAuth token 按请求解析，并在过期时**自动刷新**（在存储的按提供方锁内进行，并发请求不会双重轮换 token）。
+
+适配器通过服务缝的 `ctx.llm.login(provider, interaction)` 驱动提供方自带的登录流程：流程向调用方通知它的设备码步骤（验证链接与用户码），完成后适配器把凭据经存储持久化——存于固定的 `OAUTH_<路由>` 规范化引用下（例如 `OAUTH_OPENAI_CODEX`），以 JSON 存储，绝不进入 profile 字段。`ctx.llm.authStatus(provider)` 报告是否已存凭据、属于哪个账号，`ctx.llm.logout(provider)` 移除它。Web Models 页面与 harness CLI 通过 harness 的交互词汇表运行这些流程；已发布的 Web 界面用设备码流程回答流程的方法选择，它不需要浏览器回调服务器，可无头运行。
+
+点名了 `apiKeyEnv` 的 profile 仍用该密钥认证——pi-ai 把按请求的密钥视为最高优先级的 auth 覆盖——对 Codex 而言那是一个这里没有任何环节会刷新的 token；OAuth 路由应当完全不配置凭据引用。既无 OAuth 方法也无 api-key 方法的路由不予提供（今天 pi-ai 未内置任何此类路由），因为本适配器没有任何东西能为它认证。
+
 ## 端点询问
 
 插件提供 `ctx.llm.registerModelDiscovery('llm-pi-ai', …)`，用来回答「这个提供方能服务哪些模型？」——针对配置界面正在编辑或起草的路由。它刻意**不是** catalog 刷新：什么都不存储，回复是界面供用户采纳的候选。`settings.yaml` 始终是唯一决定路由服务什么的东西。
@@ -134,7 +142,7 @@ profile 的 `models` 列表是*替换*该路由已安装 catalog，而不是扩�
 
 每次解析产出一份**不可变**快照——profiles 加上一个持有各路由所建 `Provider` 的 `createModels()` 集合——每个操作都在自己第一个 `await` 之前整体捕获一份快照。配置变化会构造**新**集合，而不是改动正在被使用的那个：`Models.streamSimple()` 是惰性的，它在流首次被消费时才解析 provider，而那已在 credential await 之后，因此改动共享集合会让一个在旧配置下开始的请求在新配置下结束，或者撞上一个已不存在的 provider。这正是 seam 的每步调用冻结（`llm.prepareCall()`）能贯通到底的原因——回复途中切换模型会在下一步生效，绝不会影响在途的那一步。请求经 `Models.streamSimple()` 抵达提供方。保持 catalog 协议不变的 catalog 路由会**复用**已安装提供方，只替换其模型列表，因为该提供方持有本包无法重建的 API 实现——Bedrock 经由独立入口加载其 Smithy 模块——从零件重建会静默收窄可用提供方的范围。其余路由都由 `createProvider()` 基于 `supportedProtocols()` 背后的协议表构造，表中条目正是 pi-ai 自己的提供方工厂所用的同一批 factory。
 
-凭据绝不进入该集合。harness 在请求抵达 pi-ai 之前经自身 seam 解析路由密钥，并作为请求的 `apiKey` 选项传入，而 pi-ai 将其视为优先级最高的 auth 覆盖；因此 `Models` 不持有任何凭据存储，harness 也保住了自己明确失败的引用语义。没有点名任何凭据的路由会解析为「已配置但无密钥」，把该要求留给协议——那才是它真正所在的位置。
+对 api-key 路由而言，凭据绝不进入该集合：harness 在请求抵达 pi-ai 之前经自身 seam 解析路由密钥，并作为请求的 `apiKey` 选项传入，而 pi-ai 将其视为优先级最高的 auth 覆盖。OAuth 路由是集合持有存储的唯一情形：pi-ai 自行解析已存储的 OAuth 凭据，并在存储锁内刷新轮换后的 token，请求同样永远看不到 token。没有点名任何凭据的路由会解析为「已配置但无密钥」，把该要求留给协议——那才是它真正所在的位置。
 
 所选模型 descriptor 提供协议实现。这包括原生 API 差异，例如 descriptor 使用 Responses API 而非 Chat Completions 的 OpenAI 模型；harness 适配器不会按模型名称硬编码端点选择。
 
@@ -190,7 +198,7 @@ pi-ai 事件会变为 harness 推理、文本、工具调用、usage 与 finish 
 
 ## 已知限制与暂缓事项
 
-- **仅以 OAuth 认证的提供方不予提供**：pi-ai 的 OAuth 只从*已存储*的 OAuth 凭据解析，而本适配器构造 `Models` 集合时不注入凭据存储、也不运行登录流程，因此这类路由的每个请求都会在发出之前以 `Provider is not configured` 失败。可配置提供方目录因此不列出它们；已安装 catalog 中只有 `openai-codex` 属于此类。settings 文档已经写过的路由仍保留目录条目，配置界面据此可以编辑或删除；`apiKeyEnv` 也仍能用该密钥完成认证——对 Codex 而言那是一个会过期、且这里没有任何环节会去刷新的 token。
+- **OAuth 登录运行提供方自带的流程，并以无头方式呈现**：harness 通过设备码方法驱动 pi-ai 的 `openai-codex` 流程，因此浏览器重定向登录（pi-ai 的 localhost 回调服务器）不通过 harness 界面提供。已存储 token 是固定 `OAUTH_<路由>` 凭据引用下的 JSON，脱敏后的 `describe()` 会将其报告为已配置的机密而不泄露其内容。
 - **提供方自带的凭据发现只读进程环境**：不指定凭据的路由交由 catalog 提供方自行解析，而它探测的是环境变量（`AZURE_OPENAI_API_KEY`、`AWS_PROFILE`、`AWS_ACCESS_KEY_ID` 以及各提供方自己的那一组）。它不读任何本地凭据目录，因此只有 `~/.aws/credentials` 而未导出 `AWS_PROFILE` 会被解析为未配置；由 harness 凭据 seam 保管的值，除非进程环境里也有，否则对它不可见。
 - **settings 能新增或覆盖路由，但不能移除组合路由**：用户层合并在组合 `base` 之上，因此删除 `cordis.yml` 提供的提供方属于组合变更；对该 namespace 执行 `replace` 只会重置用户层。
 - **分层合并对字典键没有删除语义**：settings seam 把组合 `base` 与用户层按键递归合并，因此 base 声明的某个 `reasoningEfforts` 档位、`modelOverrides` 条目或 `compat` 字段，用户层只能覆盖、无法移除——而 `reasoningEfforts` 里缺席本身*就是*语义（「不提供」），于是 base 声明过的档位会一直被提供。只有 `cordis.yml` entry config 为用户层正在编辑的同一模型声明了按模型推理字段才会触发；受支持的姿态是把这些字段留给 settings 文档（shipped 组合以 dormant 方式挂载该适配器），且 `models` 列表是数组、整体替换，这是带内的解决办法。
