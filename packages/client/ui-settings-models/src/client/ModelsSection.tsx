@@ -58,6 +58,10 @@ interface EditorTarget extends ProviderIdentity {
   credentialRef?: string
   /** The adapter reports this route as one it does not ship (see {@link ProviderEditorProps.declared}). */
   declared?: boolean
+  /** How the route authenticates; the oauth posture renders a sign-in panel. */
+  auth?: 'api-key' | 'oauth'
+  /** Whether the route is currently registered (a dormant one activates on sign-in). */
+  active: boolean
 }
 
 /** Values that vary around the shared provider-editor rendering. */
@@ -75,7 +79,9 @@ function renderProviderEditor({ target, ...props }: ProviderEditorRenderProps): 
       provider={target.provider}
       displayName={target.displayName}
       settingsPath={target.settingsPath}
+      active={target.active}
       {...target.declared === true ? { declared: true } : {}}
+      {...target.auth === undefined ? {} : { auth: target.auth }}
       {...props}
     />
   )
@@ -143,11 +149,13 @@ function targetOf(row: ProviderRow): EditorTarget {
     displayName: row.entry.displayName,
     settingsNs: row.entry.settingsNs,
     settingsPath: row.entry.settingsPath,
+    active: row.entry.active,
     ...credentialRef === undefined ? {} : { credentialRef },
     // Absent is not "shipped": an adapter that answers nothing leaves the
     // route-level fields only a declared route owns off the card, exactly as
     // it leaves the custom tag off the row.
     ...row.entry.declared === true ? { declared: true } : {},
+    ...row.entry.auth === undefined ? {} : { auth: row.entry.auth },
   }
 }
 
@@ -420,6 +428,8 @@ function Loaded({ injected }: { injected: ModelsSectionInjected }): ReactNode {
                 hideTitle
                 namespace={addNamespace}
                 settingsPath={addTarget.settingsPath}
+                active={addTarget.active}
+                {...addTarget.auth === undefined ? {} : { auth: addTarget.auth }}
                 api={api}
                 t={t}
                 readOnly={!state.writable}

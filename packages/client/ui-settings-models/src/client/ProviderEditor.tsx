@@ -33,6 +33,7 @@ import {
 import { apiKeyFailure } from './apiKey.ts'
 import { EditorFooter } from './EditorFooter.tsx'
 import { ModelListEditor } from './ModelListEditor.tsx'
+import { OAuthLoginPanel } from './OAuthLoginPanel.tsx'
 import { deriveKeyRef, messageOf, protocolChoices } from './store.ts'
 import type { en } from './locales.ts'
 import styles from './ModelsSection.module.css'
@@ -59,6 +60,16 @@ export interface ProviderEditorProps {
    * override every one of them and the card does not offer it.
    */
   declared?: boolean
+  /**
+   * How this route authenticates; absent means the api-key posture. The oauth
+   * posture renders the sign-in panel instead of the key field and its write.
+   */
+  auth?: 'api-key' | 'oauth'
+  /**
+   * Whether the route is currently registered. A dormant oauth route is
+   * activated on sign-in; api-key cards never consult it.
+   */
+  active?: boolean
   /** The owning namespace view (schema, layers, secrets). */
   namespace: SettingsNamespaceView
   /** Path from the section root to this provider's profile. */
@@ -172,6 +183,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   )
 
   useEffect(() => {
+    // The oauth posture has no key to describe; the sign-in panel owns its
+    // credential state through the llm remotes instead.
+    if (props.auth === 'oauth') return
     let stale = false
     setKeyState(undefined)
     // The key state is a placeholder hint, not a precondition for editing:
@@ -186,7 +200,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       () => undefined,
     )
     return () => { stale = true }
-  }, [api.credentials, keyRef])
+  }, [api.credentials, keyRef, props.auth])
 
   const stringAt = (source: unknown, key: string): string | undefined => {
     const value = getPath(source, [key])
@@ -310,6 +324,46 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     // A directory entry addressing a position its schema cannot resolve is a
     // host-side inconsistency; showing it beats a blank card.
     return <p className={styles['error']}>{`${props.provider}: unresolvable settings path`}</p>
+  }
+
+  // The oauth posture owns its own write path: the sign-in panel drives the
+  // login and materializes a dormant route's profile itself, so the key field,
+  // its validation, and the profile Apply are all skipped. Only the dismiss
+  // action survives, so the card never offers a save that means nothing here.
+  if (props.auth === 'oauth') {
+    return (
+      <div className={props.credentialOnly === true ? styles['addBlock'] : styles['editor']}>
+        {props.hideTitle === true
+          ? null
+          : (
+            <div className={styles['editorHeader']}>
+              <span className={styles['editorTitle']}>{props.displayName}</span>
+              {props.provider !== props.displayName
+                ? <span className={styles['editorRoute']}>{props.provider}</span>
+                : null}
+            </div>
+          )}
+        <OAuthLoginPanel
+          provider={props.provider}
+          active={props.active ?? true}
+          settingsNs={namespace.ns}
+          expectedRevision={expectedRevision}
+          readOnly={props.readOnly}
+          api={api}
+          t={t}
+          onChanged={() => { props.onClose(true) }}
+        />
+        <div className={styles['editorActions']}>
+          <button
+            type="button"
+            className={styles['secondaryButton']}
+            onClick={() => { props.onClose(false) }}
+          >
+            {t('cancel')}
+          </button>
+        </div>
+      </div>
+    )
   }
 
   const keyLocked = keyState?.writable === false
