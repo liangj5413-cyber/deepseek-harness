@@ -266,3 +266,65 @@ describe('model discovery registry', () => {
     await expect(ctx.llm.discoverModels('llm-example', { provider: 'known-route' })).resolves.toEqual([])
   })
 })
+
+describe('provider auth passthroughs', () => {
+  class AuthAdapter extends LlmAdapter {
+    status: { method: 'oauth'; configured: boolean; account?: string } | undefined = undefined
+
+    async * stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+      throw new Error('not exercised')
+    }
+
+    override authStatus(): Promise<{ method: 'oauth'; configured: boolean; account?: string } | undefined> {
+      return Promise.resolve(this.status)
+    }
+
+    override login(): Promise<void> {
+      this.status = { method: 'oauth', configured: true, account: 'acc-1' }
+      return Promise.resolve()
+    }
+
+    override logout(): Promise<void> {
+      this.status = { method: 'oauth', configured: false }
+      return Promise.resolve()
+    }
+  }
+
+  it('delegates authStatus, login, and logout to the owning adapter', async () => {
+    const ctx = await setup()
+    const adapter = new AuthAdapter()
+    ctx.llm.registerAdapter(['auth-route'], adapter)
+
+    await expect(ctx.llm.authStatus('auth-route')).resolves.toBeUndefined()
+    await ctx.llm.login('auth-route', {
+      prompt: async () => 'device_code',
+      notify: () => {},
+    })
+    await expect(ctx.llm.authStatus('auth-route')).resolves.toEqual({
+      method: 'oauth', configured: true, account: 'acc-1',
+    })
+    await ctx.llm.logout('auth-route')
+    await expect(ctx.llm.authStatus('auth-route')).resolves.toEqual({
+      method: 'oauth', configured: false,
+    })
+  })
+
+  it('fails with NO_ADAPTER for a route no adapter owns', async () => {
+    const ctx = await setup()
+    await expect(ctx.llm.login('ghost', {
+      prompt: async () => 'device_code',
+      notify: () => {},
+    })).rejects.toMatchObject({ code: 'NO_ADAPTER' })
+    await expect(ctx.llm.authStatus('ghost')).rejects.toMatchObject({ code: 'NO_ADAPTER' })
+  })
+
+  it('rejects login through an adapter that does not support it', async () => {
+    const ctx = await setup()
+    ctx.llm.registerAdapter(['plain'], new NoopAdapter())
+    await expect(ctx.llm.login('plain', {
+      prompt: async () => 'device_code',
+      notify: () => {},
+    })).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    await expect(ctx.llm.logout('plain')).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+  })
+})
