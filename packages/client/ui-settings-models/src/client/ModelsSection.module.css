@@ -603,6 +603,29 @@ select.input {
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* The device-code step of an OAuth sign-in: the authorization link reads as a
+   link, and the code is set large in the mono face, selectable in one click so
+   the user can copy it into the authorization page. */
+.oauthLink {
+  color: var(--dsw-alias-brand-primary);
+  font-size: 14px;
+  line-height: 22px;
+  text-decoration: none;
+}
+
+.oauthLink:hover {
+  text-decoration: underline;
+}
+
+.oauthCode {
+  font-family: var(--ds-font-family-code);
+  font-size: 20px;
+  line-height: 28px;
+  letter-spacing: 0.08em;
+  user-select: all;
+  color: var(--dsw-alias-label-primary);
+}
+
 .deleteDialog {
   width: min(480px, 100%);
 }

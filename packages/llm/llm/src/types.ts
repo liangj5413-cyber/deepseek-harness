@@ -158,6 +158,52 @@ export interface ModelModalityMap {
 export type ModelModality = ModelModalityMap[keyof ModelModalityMap]
 
 /**
+ * How one provider route authenticates: the posture configuration surfaces
+ * render. Absent means the adapter draws no distinction and surfaces default
+ * to the api-key posture.
+ */
+export type LlmProviderAuthMethod = 'api-key' | 'oauth'
+
+/** Live authentication state for one provider route, as its adapter sees it. */
+export interface LlmProviderAuthStatus {
+  /** The route's authentication posture. */
+  method: LlmProviderAuthMethod
+  /** Whether a usable credential is currently stored for the route. */
+  configured: boolean
+  /** OAuth account identity (e.g. the ChatGPT account id); absent for api-key. */
+  account?: string
+}
+
+/** One prompt the login flow asks its caller to answer. */
+export type LlmAuthPrompt =
+  | { kind: 'select'; message: string; options: readonly { id: string; label: string }[] }
+  | { kind: 'text'; message: string; placeholder?: string }
+
+/** One progress notification the login flow emits to its caller. */
+export type LlmAuthEvent =
+  | {
+    kind: 'device-code'
+    verificationUri: string
+    userCode: string
+    intervalSeconds?: number
+    expiresInSeconds?: number
+  }
+  | { kind: 'auth-url'; url: string; instructions?: string }
+  | { kind: 'progress'; message: string }
+
+/**
+ * The caller surface a login flow drives: prompts answered, progress notified,
+ * cancellable through `signal`. Provider adapters bridge this vocabulary to
+ * their own flow; configuration surfaces implement it (a Web page answers
+ * prompts from its own UI and relays events to the user).
+ */
+export interface LlmAuthInteraction {
+  signal?: AbortSignal
+  prompt(prompt: LlmAuthPrompt): Promise<string>
+  notify(event: LlmAuthEvent): void
+}
+
+/**
  * One provider route an adapter plugin can activate through configuration,
  * whether or not the route is currently registered. Configuration surfaces
  * merge this directory with `listProviders()` to offer every configurable
@@ -184,6 +230,8 @@ export interface LlmConfigurableProvider {
    * from outside.
    */
   declared?: boolean
+  /** How this route authenticates; absent defaults to the api-key posture. */
+  auth?: LlmProviderAuthMethod
 }
 
 /**

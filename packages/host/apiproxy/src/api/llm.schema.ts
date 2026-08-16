@@ -6,7 +6,7 @@
 import { z } from 'zod'
 import type { RequestPayload, ResponseValue } from './rpc-map.ts'
 import type { Wire } from './rpc.schema.ts'
-import type { ConfigurableProviderView, DiscoveredModelView } from './llm.ts'
+import type { ConfigurableProviderView, DiscoveredModelView, LlmDeviceCodeView, LlmProviderAuthStatusView } from './llm.ts'
 import { modelCatalogFailureSchema, modelProviderGroupSchema } from './sessions.schema.ts'
 
 /** ConfigurableProviderView row of llm.providers. */
@@ -17,6 +17,7 @@ export const configurableProviderViewSchema = z.object({
   settingsPath: z.array(z.string()),
   active: z.boolean(),
   declared: z.boolean().optional(),
+  auth: z.enum(['api-key', 'oauth']).optional(),
 }) satisfies z.ZodType<Wire<ConfigurableProviderView>>
 
 /** llm.providers request payload. */
@@ -62,3 +63,51 @@ export const llmDiscoverModelsRequestSchema = z.object({
 export const llmDiscoverModelsValueSchema = z.object({
   models: z.array(discoveredModelViewSchema),
 }) satisfies z.ZodType<Wire<ResponseValue<'llm.discoverModels'>>>
+
+/** LlmProviderAuthStatusView row of llm.authStatus. */
+export const llmProviderAuthStatusViewSchema = z.object({
+  provider: z.string().min(1),
+  method: z.enum(['api-key', 'oauth']),
+  configured: z.boolean().optional(),
+  account: z.string().min(1).optional(),
+}) satisfies z.ZodType<Wire<LlmProviderAuthStatusView>>
+
+/** llm.authStatus request payload. */
+export const llmAuthStatusRequestSchema = z.object({}) satisfies z.ZodType<Wire<RequestPayload<'llm.authStatus'>>>
+
+/** llm.authStatus response value. */
+export const llmAuthStatusValueSchema = z.object({
+  providers: z.array(llmProviderAuthStatusViewSchema),
+}) satisfies z.ZodType<Wire<ResponseValue<'llm.authStatus'>>>
+
+/** llm.loginStart / llm.loginCancel / llm.logout request payload. */
+export const llmProviderRequestSchema = z.object({
+  provider: z.string().min(1),
+}) satisfies z.ZodType<Wire<RequestPayload<'llm.loginStart'>>>
+
+/** llm.loginStart response value. */
+export const llmLoginStartValueSchema = z.object({}) satisfies z.ZodType<Wire<ResponseValue<'llm.loginStart'>>>
+
+/** llm.loginCancel / llm.logout response value. */
+export const llmLoginCancelValueSchema = z.object({}) satisfies z.ZodType<Wire<ResponseValue<'llm.loginCancel'>>>
+
+/** LlmDeviceCodeView field of llm.loginStatus. */
+export const llmDeviceCodeViewSchema = z.object({
+  verificationUri: z.string().min(1),
+  userCode: z.string().min(1),
+  intervalSeconds: z.number().int().positive().optional(),
+  expiresInSeconds: z.number().int().positive().optional(),
+}) satisfies z.ZodType<Wire<LlmDeviceCodeView>>
+
+/** llm.loginStatus request payload. */
+export const llmLoginStatusRequestSchema = z.object({
+  provider: z.string().min(1),
+}) satisfies z.ZodType<Wire<RequestPayload<'llm.loginStatus'>>>
+
+/** llm.loginStatus response value. */
+export const llmLoginStatusValueSchema = z.object({
+  phase: z.enum(['idle', 'waiting', 'completed', 'failed']),
+  deviceCode: llmDeviceCodeViewSchema.optional(),
+  account: z.string().min(1).optional(),
+  error: z.string().min(1).optional(),
+}) satisfies z.ZodType<Wire<ResponseValue<'llm.loginStatus'>>>

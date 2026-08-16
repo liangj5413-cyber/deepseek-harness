@@ -162,6 +162,20 @@ export function catalogProviderTakesApiKey(provider: string): boolean {
 }
 
 /**
+ * Whether the installed catalog provider for one route declares an OAuth
+ * method — the authentication the harness resolves through its stored-credential
+ * seam and pi-ai's `CredentialStore`. OAuth is the api-key method's peer, not
+ * a replacement: a route may declare both, and the harness picks by what the
+ * profile names.
+ * @param provider - provider route key.
+ * @returns whether the catalog provider offers OAuth; false for a route
+ *   pi-ai does not ship, which the caller answers for separately.
+ */
+export function catalogProviderTakesOAuth(provider: string): boolean {
+  return catalogProvider(provider)?.auth.oauth !== undefined
+}
+
+/**
  * The installed catalog models for one route, indexed by model id.
  * @param provider - provider route key.
  * @returns catalog models by id; empty for a route pi-ai does not ship.

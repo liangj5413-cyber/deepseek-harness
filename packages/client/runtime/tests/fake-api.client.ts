@@ -275,6 +275,11 @@ export class FakeApiClient implements IApiClient {
     providers: payload => this.record('llm.providers', payload, Promise.resolve(ok({ providers: [] }))),
     models: payload => this.record('llm.models', payload, Promise.resolve(ok({ groups: [], failures: [] }))),
     discoverModels: payload => this.record('llm.discoverModels', payload, Promise.resolve(ok({ models: [] }))),
+    authStatus: payload => this.record('llm.authStatus', payload, Promise.resolve(ok({ providers: [] }))),
+    loginStart: payload => this.record('llm.loginStart', payload, Promise.resolve(ok({}))),
+    loginStatus: payload => this.record('llm.loginStatus', payload, Promise.resolve(ok({ phase: 'idle' as const }))),
+    loginCancel: payload => this.record('llm.loginCancel', payload, Promise.resolve(ok({}))),
+    logout: payload => this.record('llm.logout', payload, Promise.resolve(ok({}))),
   }
 
   /** When true, streams never fire onOpen (misbehaving-carrier material for the handshake timeout guard). */

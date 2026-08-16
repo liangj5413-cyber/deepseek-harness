@@ -9,12 +9,14 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {
   GenerateOptions,
+  LlmAuthInteraction,
   LlmConfigurableProvider,
   LlmDiscoveredModel,
   LlmFailure,
   LlmModelContext,
   LlmModelDiscoveryRequest,
   LlmModelInfo,
+  LlmProviderAuthStatus,
   LlmResolvedModelInfo,
   LlmProviderInfo,
   ModelModality,
@@ -230,6 +232,40 @@ export abstract class LlmAdapter {
    * @returns the chunk stream, obeying the adapter contract documented on `StreamChunk`.
    */
   abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+
+  /**
+   * Live authentication state for one owned provider route, for configuration
+   * surfaces that render an OAuth login. Adapters that authenticate entirely
+   * through the harness credential seam answer `undefined`; their posture is
+   * already visible through that seam's own description.
+   * @param _provider - a route passed to `registerAdapter()` for this instance.
+   * @returns the route's auth status, or `undefined` when the adapter reports none.
+   */
+  authStatus(_provider: string): Promise<LlmProviderAuthStatus | undefined> {
+    return Promise.resolve(undefined)
+  }
+
+  /**
+   * Run the provider's login flow for one owned route and persist the
+   * resulting credential through the adapter's own storage. The flow drives
+   * `interaction` for every user-visible step; adapters settle the promise
+   * when the credential is stored, or reject on failure or cancellation.
+   * @param _provider - a route passed to `registerAdapter()` for this instance.
+   * @param _interaction - the caller surface the flow drives.
+   * @returns once the credential is durably stored.
+   */
+  login(_provider: string, _interaction: LlmAuthInteraction): Promise<void> {
+    return Promise.reject(new LlmError('llm adapter does not support provider login', 'UNSUPPORTED'))
+  }
+
+  /**
+   * Remove the stored credential for one owned route (sign out).
+   * @param _provider - a route passed to `registerAdapter()` for this instance.
+   * @returns once the credential is durably removed.
+   */
+  logout(_provider: string): Promise<void> {
+    return Promise.reject(new LlmError('llm adapter does not support provider logout', 'UNSUPPORTED'))
+  }
 }
 
 /**
@@ -418,6 +454,49 @@ export class LlmRuntime extends Service {
    */
   listProviders(): LlmProviderInfo[] {
     return [...this.adapters.values()].map(({ provider }) => ({ ...provider }))
+  }
+
+  /**
+   * The owning adapter of one registered route, or the not-owned failure.
+   * @param provider - the route to look up.
+   * @returns the registration for that route.
+   */
+  private adapterOf(provider: string): AdapterRegistration {
+    const registration = this.adapters.get(provider)
+    if (registration === undefined) {
+      throw new LlmError(`no adapter registered for provider "${provider}"`, 'NO_ADAPTER')
+    }
+    return registration
+  }
+
+  /**
+   * Live authentication state for one registered route, delegated to its
+   * owning adapter.
+   * @param provider - a registered provider route.
+   * @returns the route's auth status, or `undefined` when the adapter reports none.
+   */
+  async authStatus(provider: string): Promise<LlmProviderAuthStatus | undefined> {
+    return this.adapterOf(provider).adapter.authStatus(provider)
+  }
+
+  /**
+   * Run one registered route's login flow, delegated to its owning adapter.
+   * @param provider - a registered provider route.
+   * @param interaction - the caller surface the flow drives.
+   * @returns once the credential is durably stored.
+   */
+  async login(provider: string, interaction: LlmAuthInteraction): Promise<void> {
+    return this.adapterOf(provider).adapter.login(provider, interaction)
+  }
+
+  /**
+   * Remove one registered route's stored credential, delegated to its owning
+   * adapter.
+   * @param provider - a registered provider route.
+   * @returns once the credential is durably removed.
+   */
+  async logout(provider: string): Promise<void> {
+    return this.adapterOf(provider).adapter.logout(provider)
   }
 
   /**

@@ -2961,6 +2961,20 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       discoverModels: request => ok(request, {
         models: fixtureModelGroups().flatMap(group => group.models.map(model => ({ id: model.id, name: model.name }))),
       }),
+      // The fixture serves no OAuth route, so every route reports the api-key
+      // posture and no login flow ever runs.
+      authStatus: request => ok(request, {
+        providers: [
+          { provider: 'deepseek-official', method: 'api-key' },
+          { provider: 'openai', method: 'api-key' },
+          { provider: 'anthropic', method: 'api-key' },
+          { provider: 'acme-gateway', method: 'api-key' },
+        ],
+      }),
+      loginStart: request => ok(request, {}),
+      loginStatus: request => ok(request, { phase: 'idle' as const }),
+      loginCancel: request => ok(request, {}),
+      logout: request => ok(request, {}),
     },
     respond(message: ClientResponse): Promise<RpcReceipt> {
       // Same routing discipline as the host: rpcId first, then the payload's
@@ -3129,6 +3143,11 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'llm.providers': return this.api.llm.providers(request)
       case 'llm.models': return this.api.llm.models(request)
       case 'llm.discoverModels': return this.api.llm.discoverModels(request, signal)
+      case 'llm.authStatus': return this.api.llm.authStatus(request)
+      case 'llm.loginStart': return this.api.llm.loginStart(request)
+      case 'llm.loginStatus': return this.api.llm.loginStatus(request)
+      case 'llm.loginCancel': return this.api.llm.loginCancel(request)
+      case 'llm.logout': return this.api.llm.logout(request)
     }
   }
 

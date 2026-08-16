@@ -14,7 +14,7 @@ import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { contentHasImage, createUserMessage, freezeMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { errorChain } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, LlmAuthInteraction, MessageSource } from '@deepseek-ai/dsh-llm'
 import { isAppendSurfaceEvent, isJsonValue } from '@deepseek-ai/dsh-session'
 import type { JsonValue, Session, SessionEvent, SessionEventMap, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
@@ -37,6 +37,7 @@ import type { PresetBearingSession } from '@deepseek-ai/dsh-agent-presets'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {
   ApiProxy, ConfigurableProviderView, CredentialView, GoalRef, HistoryEntry, HostFrame,
+  LlmDeviceCodeView, LlmProviderAuthStatusView,
   ModelCatalogFailure, ModelProviderGroup,
   ModelReasoning, MuxFrame, PromptContentPart, QuestionResponsePayload, SessionListMetadata, SessionProjectionsBlock, SessionSearchItem,
   QueuedInboxItem, SessionSummary, SettingsNamespaceView, SubagentAddress, JobView, ToolEventView,
@@ -1131,6 +1132,62 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const pendingApprovals = new Map<RpcId, PendingApproval>()
   const muxQueues = new Set<FrameQueue<RpcRequest<MuxFrame>>>()
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
+
+  /** One provider route's in-flight OAuth login, for the polling surface. */
+  interface LoginState {
+    /** Abort the flow on cancel. */
+    controller: AbortController
+    phase: 'waiting' | 'completed' | 'failed'
+    deviceCode?: LlmDeviceCodeView
+    account?: string
+    error?: string
+  }
+  const loginStates = new Map<string, LoginState>()
+
+  /**
+   * The caller surface a login flow drives. The GUI answers the method select
+   * with the device-code flow — no browser callback server, works headless —
+   * and relays the device-code step into the polling state.
+   */
+  function loginInteraction(state: LoginState): LlmAuthInteraction {
+    return {
+      signal: state.controller.signal,
+      prompt: (prompt) => {
+        if (prompt.kind === 'select') return Promise.resolve('device_code')
+        return Promise.reject(new Error(`llm login: unexpected prompt "${prompt.kind}"`))
+      },
+      notify: (event) => {
+        if (event.kind !== 'device-code') return
+        state.deviceCode = {
+          verificationUri: event.verificationUri,
+          userCode: event.userCode,
+          ...event.intervalSeconds === undefined ? {} : { intervalSeconds: event.intervalSeconds },
+          ...event.expiresInSeconds === undefined ? {} : { expiresInSeconds: event.expiresInSeconds },
+        }
+      },
+    }
+  }
+
+  /** Start one provider route's OAuth login in the background. */
+  function runLogin(provider: string): void {
+    const state: LoginState = { controller: new AbortController(), phase: 'waiting' }
+    loginStates.set(provider, state)
+    void (async () => {
+      try {
+        await ctx.llm.login(provider, loginInteraction(state))
+        const status = await ctx.llm.authStatus(provider)
+        state.phase = 'completed'
+        if (typeof status?.account === 'string') state.account = status.account
+      } catch (error: unknown) {
+        if (state.controller.signal.aborted) {
+          loginStates.delete(provider)
+          return
+        }
+        state.phase = 'failed'
+        state.error = error instanceof Error ? error.message : String(error)
+      }
+    })()
+  }
 
   /** Serialize image admission with model selection for one agent. */
   function serializeImageAdmission<T>(agent: Agent, operation: () => Promise<T>): Promise<T> {
@@ -3380,6 +3437,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           settingsPath: [...entry.settingsPath],
           active: active.has(entry.provider),
           ...entry.declared === undefined ? {} : { declared: entry.declared },
+          ...entry.auth === undefined ? {} : { auth: entry.auth },
         }))
         // Routes registered without a directory declaration still appear —
         // they exist and serve models — just with no settings address. No
@@ -3423,6 +3481,78 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             details: { settingsNs, ...baseURL === undefined ? {} : { baseURL } },
           })
         }
+      },
+
+      async authStatus(request) {
+        const views: LlmProviderAuthStatusView[] = []
+        for (const entry of ctx.llm.listConfigurableProviders()) {
+          const method = entry.auth ?? 'api-key'
+          if (method !== 'oauth') {
+            views.push({ provider: entry.provider, method })
+            continue
+          }
+          try {
+            const status = await ctx.llm.authStatus(entry.provider)
+            views.push({
+              provider: entry.provider,
+              method,
+              ...status?.configured === undefined ? {} : { configured: status.configured },
+              ...typeof status?.account === 'string' ? { account: status.account } : {},
+            })
+          } catch {
+            // An unregistered route (dormant adapter) has no status to report;
+            // the surface renders it as not signed in.
+            views.push({ provider: entry.provider, method })
+          }
+        }
+        return ok(request, { providers: views })
+      },
+
+      loginStart(request) {
+        const { provider } = request.payload
+        const existing = loginStates.get(provider)
+        if (existing !== undefined && existing.phase === 'waiting') return Promise.resolve(ok(request, {}))
+        if (!ctx.llm.listProviders().some(entry => entry.id === provider)) {
+          return Promise.resolve(err(request, {
+            code: 'provider-inactive',
+            message: `provider "${provider}" is not active; configure it on the Models page first`,
+            details: { provider },
+          }))
+        }
+        runLogin(provider)
+        return Promise.resolve(ok(request, {}))
+      },
+
+      loginStatus(request) {
+        const state = loginStates.get(request.payload.provider)
+        if (state === undefined) return Promise.resolve(ok(request, { phase: 'idle' }))
+        const { phase, deviceCode, account, error } = state
+        return Promise.resolve(ok(request, {
+          phase,
+          ...deviceCode === undefined ? {} : { deviceCode },
+          ...account === undefined ? {} : { account },
+          ...error === undefined ? {} : { error },
+        }))
+      },
+
+      loginCancel(request) {
+        const state = loginStates.get(request.payload.provider)
+        if (state !== undefined) state.controller.abort()
+        return Promise.resolve(ok(request, {}))
+      },
+
+      async logout(request) {
+        const { provider } = request.payload
+        try {
+          await ctx.llm.logout(provider)
+        } catch (error: unknown) {
+          return err(request, {
+            code: 'logout-rejected',
+            message: error instanceof Error ? error.message : String(error),
+            details: { provider },
+          })
+        }
+        return ok(request, {})
       },
     },
 

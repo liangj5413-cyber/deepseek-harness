@@ -281,6 +281,21 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
       async discoverModels(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { models: [] } } }
       },
+      async authStatus(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { providers: [] } } }
+      },
+      async loginStart(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: {} } }
+      },
+      async loginStatus(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { phase: 'idle' } } }
+      },
+      async loginCancel(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: {} } }
+      },
+      async logout(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: {} } }
+      },
     },
     events: {
       mux: (_request, signal) => stream(muxFrames, signal),

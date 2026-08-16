@@ -29,6 +29,51 @@ export interface ConfigurableProviderView {
    * surface must treat absence as "unknown", not as "shipped".
    */
   declared?: boolean
+  /**
+   * How the route authenticates; absent means the api-key posture. The
+   * `oauth` posture renders a sign-in action instead of a key field.
+   */
+  auth?: 'api-key' | 'oauth'
+}
+
+/** Live authentication state for one provider route. */
+export interface LlmProviderAuthStatusView {
+  /** Provider route key. */
+  provider: string
+  /** The route's authentication posture. */
+  method: 'api-key' | 'oauth'
+  /** Whether a credential is currently stored; absent when unknown. */
+  configured?: boolean
+  /** OAuth account identity (e.g. the ChatGPT account id). */
+  account?: string
+}
+
+/** The device-code step of an OAuth login, as shown to the user. */
+export interface LlmDeviceCodeView {
+  /** Page the user opens to authorize the login. */
+  verificationUri: string
+  /** Code the user enters on that page. */
+  userCode: string
+  /** How often the flow polls the provider. */
+  intervalSeconds?: number
+  /** How long the code stays valid. */
+  expiresInSeconds?: number
+}
+
+/** One provider's login-flow state, for the polling surface. */
+export interface LlmLoginStatusView {
+  /**
+   * `idle` — no login running; `waiting` — a login is in flight (the device
+   * code may not have arrived yet); `completed` — the credential was stored;
+   * `failed` — the flow rejected.
+   */
+  phase: 'idle' | 'waiting' | 'completed' | 'failed'
+  /** The device-code step, once the flow issued one. */
+  deviceCode?: LlmDeviceCodeView
+  /** Account identity once the login completed. */
+  account?: string
+  /** Human-readable failure once the flow rejected. */
+  error?: string
 }
 
 /** Llm-domain unary methods (the map keys llm.* of RpcMethodMap). */
@@ -74,6 +119,39 @@ export interface LlmApi {
     }>,
     signal?: AbortSignal,
   ): Promise<RpcResponse<{ models: DiscoveredModelView[] }>>
+
+  /**
+   * Live authentication state for every configurable provider route, as the
+   * owning adapters report it. Api-key routes report their posture alone —
+   * their configured state already lives in the credentials domain — while
+   * OAuth routes report whether a credential is stored and under which
+   * account.
+   */
+  authStatus(request: RpcRequest<{}>): Promise<RpcResponse<{ providers: LlmProviderAuthStatusView[] }>>
+
+  /**
+   * Start the OAuth login flow for one provider route. The flow runs in the
+   * background: the reply is immediate, the device-code step arrives through
+   * {@link loginStatus} polling, and completion stores the credential through
+   * the credentials service. A login already waiting for the same route is
+   * left running.
+   */
+  loginStart(request: RpcRequest<{ provider: string }>): Promise<RpcResponse<{}>>
+
+  /**
+   * Read one provider's login-flow state for the polling surface.
+   */
+  loginStatus(request: RpcRequest<{ provider: string }>): Promise<RpcResponse<LlmLoginStatusView>>
+
+  /**
+   * Cancel a waiting login flow for one provider route.
+   */
+  loginCancel(request: RpcRequest<{ provider: string }>): Promise<RpcResponse<{}>>
+
+  /**
+   * Remove one provider route's stored OAuth credential (sign out).
+   */
+  logout(request: RpcRequest<{ provider: string }>): Promise<RpcResponse<{}>>
 }
 
 /** Wire view of one model an interrogated endpoint advertises. */

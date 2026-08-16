@@ -145,6 +145,8 @@ describe('hand-declared providers', () => {
       // Nothing in the installed catalog answers for this route, which is what
       // configuration surfaces mark as a route this deployment declared.
       declared: true,
+      // A hand-declared route authenticates through the harness api-key seam.
+      auth: 'api-key',
     })
     // Membership of the catalog, not of the settings document: a shipped
     // provider carries a stored profile the moment anyone corrects it.
@@ -934,27 +936,30 @@ describe('configurable-provider directory', () => {
     expect(ctx.llm.listConfigurableProviders()).toHaveLength(catalogOnly)
   })
 
-  it('withholds a catalog route this adapter cannot authenticate', async () => {
+  it('offers an OAuth-only catalog route with its login posture', async () => {
     const ctx = await harness({})
-    const offered = ctx.llm.listConfigurableProviders().map(entry => entry.provider)
+    const offered = ctx.llm.listConfigurableProviders()
 
     // `openai-codex` is the one installed provider that authenticates through
-    // OAuth alone. pi-ai resolves OAuth only from a *stored* credential, this
-    // adapter constructs its collection with no credential store, and nothing
-    // here runs a login flow — so every request on such a route fails with
-    // `Provider is not configured` before it goes out. Offering it would put a
-    // provider on the settings page that no amount of configuration can make
-    // work.
-    expect(offered).not.toContain('openai-codex')
-    // A provider that offers OAuth *beside* an api-key method keeps its entry:
-    // the key is a path this adapter can serve.
-    expect(offered).toContain('anthropic')
-    expect(offered).toContain('openai')
+    // OAuth alone. The adapter holds the OAuth store now, so the route is
+    // offered with the `oauth` posture a configuration surface renders as a
+    // sign-in action instead of an api-key field.
+    expect(offered).toContainEqual({
+      provider: 'openai-codex',
+      displayName: 'openai-codex',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'openai-codex'],
+      declared: false,
+      auth: 'oauth',
+    })
+    // A provider that offers OAuth *beside* an api-key method keeps its
+    // api-key entry: the key is a path this adapter serves.
+    expect(offered.find(entry => entry.provider === 'anthropic')?.auth).toBe('api-key')
+    expect(offered.find(entry => entry.provider === 'openai')?.auth).toBe('api-key')
   })
 
-  it('still lists a withheld route a stored profile names, as a catalog route', async () => {
-    // Withholding the offer must not strand a profile someone already stored:
-    // the route keeps its entry so a configuration surface can edit or delete
+  it('still lists a stored OAuth profile, as a catalog route', async () => {
+    // The route keeps its entry so a configuration surface can edit or delete
     // it, and `declared` still answers catalog membership rather than the
     // offer, so the page does not mislabel it as a route this deployment
     // invented.
@@ -966,6 +971,7 @@ describe('configurable-provider directory', () => {
       settingsNs: 'llm-pi-ai',
       settingsPath: ['providers', 'openai-codex'],
       declared: false,
+      auth: 'oauth',
     })
   })
 })

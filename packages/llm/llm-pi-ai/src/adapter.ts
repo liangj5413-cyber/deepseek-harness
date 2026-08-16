@@ -13,10 +13,13 @@
  * way down: switching models mid-reply takes effect on the next step, never
  * inside the one in flight.
  *
- * Credentials stay outside that collection. The harness resolves a route's key
- * through its own seam and passes it as the request's `apiKey` option, which
- * pi-ai treats as the highest-priority auth override — so `Models` never holds
- * a credential store and the harness keeps its fail-loud reference semantics.
+ * Credentials stay outside that collection for api-key routes: the harness
+ * resolves a route's key through its own seam and passes it as the request's
+ * `apiKey` option, which pi-ai treats as the highest-priority auth override.
+ * OAuth routes are the one case the collection owns a store for: pi-ai
+ * resolves a stored OAuth credential itself (refreshing rotated tokens under
+ * the store's lock), so the adapter hands its `CredentialStore` to
+ * `createModels` and requests never see the token.
  *
  * @module dsh-llm-pi-ai/adapter
  */
@@ -24,6 +27,9 @@
 import { createModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import type {
   Api,
+  AuthInteraction,
+  AuthPrompt,
+  CredentialStore,
   Model,
   Models,
   ModelThinkingLevel,
@@ -40,7 +46,9 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
+  LlmAuthInteraction,
   LlmModelInfo,
+  LlmProviderAuthStatus,
   LlmProviderInfo,
   LlmResolvedModelInfo,
   ReasoningEffortId as ReasoningEffortIdType,
@@ -61,7 +69,7 @@ interface PiAiSnapshot {
   models: Models
 }
 
-/** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
+/** Constructor options for {@link PiAiAdapter}: the resolution hooks the plugin owns. */
 export interface PiAiAdapterOptions {
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
@@ -69,11 +77,17 @@ export interface PiAiAdapterOptions {
    * Resolve the credential for one already-resolved profile; called once per
    * stream call and frozen for that call. `undefined` defers to the route's own
    * pi-ai auth, which for an installed catalog route is its provider-native
-   * ambient discovery; the plugin allows that only for a profile naming no
-   * credential at all, because a named reference that misses throws `LlmError`
-   * `MISSING_CREDENTIAL` rather than falling back.
+   * ambient discovery or its stored OAuth credential; the plugin allows that
+   * only for a profile naming no credential at all, because a named reference
+   * that misses throws `LlmError` `MISSING_CREDENTIAL` rather than falling back.
    */
   resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
+  /**
+   * The pi-ai credential store OAuth routes resolve through. Absent, an OAuth
+   * route has nothing to authenticate with and login/logout refuse; api-key
+   * routes are unaffected.
+   */
+  credentialStore?: CredentialStore
   /** Resolve the optional durable attachment service at request time. */
   resolveAttachments?: () => AttachmentStore | undefined
 }
@@ -199,7 +213,9 @@ export class PiAiAdapter extends LlmAdapter {
   private current(): PiAiSnapshot {
     const profiles = this.config.profiles()
     if (this.snapshot?.profiles === profiles) return this.snapshot
-    const models: MutableModels = createModels()
+    const models: MutableModels = createModels(
+      this.config.credentialStore === undefined ? undefined : { credentials: this.config.credentialStore },
+    )
     for (const profile of profiles.values()) models.setProvider(profile.piProvider)
     this.snapshot = { profiles, models }
     return this.snapshot
@@ -355,4 +371,117 @@ export class PiAiAdapter extends LlmAdapter {
       consumer.abort('pi-ai stream consumer stopped')
     }
   }
+
+  override async authStatus(provider: string): Promise<LlmProviderAuthStatus | undefined> {
+    const snapshot = this.current()
+    this.profileOf(snapshot, provider)
+    const profile = snapshot.profiles.get(provider) as ResolvedPiAiProviderProfile
+    // An api-key route's posture is the credential seam's to report; this
+    // adapter owns the OAuth half.
+    if (profile.piProvider.auth.oauth === undefined) return undefined
+    const stored = await this.config.credentialStore?.read(provider)
+    const accountId = stored?.type === 'oauth' ? stored['accountId'] : undefined
+    return {
+      method: 'oauth',
+      configured: stored !== undefined,
+      ...typeof accountId === 'string' && accountId.length > 0 ? { account: accountId } : {},
+    }
+  }
+
+  override async login(provider: string, interaction: LlmAuthInteraction): Promise<void> {
+    const snapshot = this.current()
+    this.profileOf(snapshot, provider)
+    const profile = snapshot.profiles.get(provider) as ResolvedPiAiProviderProfile
+    const oauth = profile.piProvider.auth.oauth
+    if (oauth === undefined) {
+      throw new LlmError(`pi-ai provider "${provider}" does not offer OAuth login`, 'UNSUPPORTED')
+    }
+    const store = this.config.credentialStore
+    if (store === undefined) {
+      throw new LlmError(
+        `llm-pi-ai: OAuth login for "${provider}" needs the credentials service; no provider is mounted`,
+        'MISSING_CREDENTIAL',
+      )
+    }
+    const credential = await oauth.login(toPiAuthInteraction(interaction))
+    await store.modify(provider, () => Promise.resolve(credential))
+  }
+
+  override async logout(provider: string): Promise<void> {
+    const snapshot = this.current()
+    this.profileOf(snapshot, provider)
+    const store = this.config.credentialStore
+    if (store === undefined) {
+      throw new LlmError(
+        `llm-pi-ai: OAuth logout for "${provider}" needs the credentials service; no provider is mounted`,
+        'MISSING_CREDENTIAL',
+      )
+    }
+    await store.delete(provider)
+  }
+}
+
+/**
+ * Bridge the harness interaction vocabulary to pi-ai's. Prompts map kind-wise
+ * (pi-ai's `secret` and `manual_code` are text inputs to this seam); events map
+ * the device-code and authorization-url steps, which are the two a
+ * configuration surface renders.
+ * @param interaction - the caller surface the harness seam defined.
+ * @returns the pi-ai interaction driving the same caller.
+ */
+function toPiAuthInteraction(interaction: LlmAuthInteraction): AuthInteraction {
+  return {
+    ...interaction.signal === undefined ? {} : { signal: interaction.signal },
+    prompt: async (prompt: AuthPrompt): Promise<string> => {
+      switch (prompt.type) {
+        case 'select':
+          return interaction.prompt({
+            kind: 'select',
+            message: prompt.message,
+            options: prompt.options.map(option => ({ id: option.id, label: option.label })),
+          })
+        case 'text':
+        case 'secret':
+        case 'manual_code':
+          return interaction.prompt({
+            kind: 'text',
+            message: prompt.message,
+            ...prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder },
+          })
+        default:
+          return assertNever(prompt)
+      }
+    },
+    notify: (event): void => {
+      switch (event.type) {
+        case 'device_code':
+          interaction.notify({
+            kind: 'device-code',
+            verificationUri: event.verificationUri,
+            userCode: event.userCode,
+            ...event.intervalSeconds === undefined ? {} : { intervalSeconds: event.intervalSeconds },
+            ...event.expiresInSeconds === undefined ? {} : { expiresInSeconds: event.expiresInSeconds },
+          })
+          break
+        case 'auth_url':
+          interaction.notify({
+            kind: 'auth-url',
+            url: event.url,
+            ...event.instructions === undefined ? {} : { instructions: event.instructions },
+          })
+          break
+        case 'info':
+        case 'progress':
+          interaction.notify({ kind: 'progress', message: event.message })
+          break
+        default:
+          assertNever(event)
+      }
+    },
+  }
+}
+
+/** Exhaustive switch fallthrough for pi-ai's prompt and event unions. */
+function assertNever(_value: never): never {
+  throw new LlmError('llm-pi-ai: unexpected pi-ai auth interaction member', 'UNSUPPORTED')
 }
