@@ -60,7 +60,10 @@ import {
 import {
   credentialsDescribeValueSchema, credentialsSetValueSchema, credentialsUnsetValueSchema,
 } from '../api/credentials.schema.ts'
-import { llmDiscoverModelsValueSchema, llmModelsValueSchema, llmProvidersValueSchema } from '../api/llm.schema.ts'
+import {
+  llmAuthStatusValueSchema, llmDiscoverModelsValueSchema, llmLoginCancelValueSchema, llmLoginStartValueSchema,
+  llmLoginStatusValueSchema, llmModelsValueSchema, llmProvidersValueSchema,
+} from '../api/llm.schema.ts'
 import {
   subagentHistoryValueSchema,
   subagentInterruptValueSchema,
@@ -160,6 +163,11 @@ export interface IApiClient {
     providers(payload: RequestPayload<'llm.providers'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.providers'>>>
     models(payload: RequestPayload<'llm.models'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.models'>>>
     discoverModels(payload: RequestPayload<'llm.discoverModels'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.discoverModels'>>>
+    authStatus(payload: RequestPayload<'llm.authStatus'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.authStatus'>>>
+    loginStart(payload: RequestPayload<'llm.loginStart'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.loginStart'>>>
+    loginStatus(payload: RequestPayload<'llm.loginStatus'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.loginStatus'>>>
+    loginCancel(payload: RequestPayload<'llm.loginCancel'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.loginCancel'>>>
+    logout(payload: RequestPayload<'llm.logout'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'llm.logout'>>>
   }
   /** client-response passthrough (rpcId is a backfill of the server-request's id — never minted here). */
   respond(message: ClientResponse, signal?: AbortSignal): Promise<RpcReceipt>
@@ -222,6 +230,11 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'llm.providers': llmProvidersValueSchema,
   'llm.models': llmModelsValueSchema,
   'llm.discoverModels': llmDiscoverModelsValueSchema,
+  'llm.authStatus': llmAuthStatusValueSchema,
+  'llm.loginStart': llmLoginStartValueSchema,
+  'llm.loginStatus': llmLoginStatusValueSchema,
+  'llm.loginCancel': llmLoginCancelValueSchema,
+  'llm.logout': llmLoginCancelValueSchema,
 }
 
 /** Default timeout for bounded unary calls (rpc-compare 2026-07-19: a hung host must not leave callers pending forever). */
@@ -498,6 +511,11 @@ export abstract class AbstractApiClient implements IApiClient {
     providers: (payload, signal) => this.callUnary('llm.providers', payload, signal),
     models: (payload, signal) => this.callUnary('llm.models', payload, signal),
     discoverModels: (payload, signal) => this.callUnary('llm.discoverModels', payload, signal),
+    authStatus: (payload, signal) => this.callUnary('llm.authStatus', payload, signal),
+    loginStart: (payload, signal) => this.callUnary('llm.loginStart', payload, signal),
+    loginStatus: (payload, signal) => this.callUnary('llm.loginStatus', payload, signal),
+    loginCancel: (payload, signal) => this.callUnary('llm.loginCancel', payload, signal),
+    logout: (payload, signal) => this.callUnary('llm.logout', payload, signal),
   }
 
   readonly events: IApiClient['events'] = {

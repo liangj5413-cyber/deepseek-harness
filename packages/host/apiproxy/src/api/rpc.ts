@@ -86,6 +86,13 @@ export interface RpcErrorDetailsMap {
    * details name the endpoint asked, never the credential offered.
    */
   'model-discovery-failed': { settingsNs: string; baseURL?: string }
+  /**
+   * A provider login was requested for a route with no registered adapter:
+   * the route must be configured (and thereby activated) before signing in.
+   */
+  'provider-inactive': { provider: string }
+  /** Removing a provider route's stored credential failed; the message is the seam's own text. */
+  'logout-rejected': { provider: string }
   'title-invalid': { sessionId: SessionId }
   'fork-unavailable': { sessionId: SessionId }
   'subagent-parent-unavailable': { parentSessionId: SessionId }

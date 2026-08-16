@@ -74,6 +74,11 @@ export interface RpcMethodMap {
   'llm.providers': LlmApi['providers']
   'llm.models': LlmApi['models']
   'llm.discoverModels': LlmApi['discoverModels']
+  'llm.authStatus': LlmApi['authStatus']
+  'llm.loginStart': LlmApi['loginStart']
+  'llm.loginStatus': LlmApi['loginStatus']
+  'llm.loginCancel': LlmApi['loginCancel']
+  'llm.logout': LlmApi['logout']
 }
 
 /** Business request payload of method K (reaches through the RpcRequest narrow form to payload). */
